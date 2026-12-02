@@ -176,3 +176,59 @@ h1{font-size:30px;margin:10px 0 6px;font-weight:600;letter-spacing:-.015em}
 .p-ping{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap}
 .p-ping .btn.small{font-size:14px;padding:7px 13px;color:var(--muted)}
 .p-ping-msg{font-size:12.5px;color:var(--faint)}
+
+/* "Is your period over?" */
+.confirm{margin-top:4px;padding-top:10px;border-top:1px solid rgba(120,124,160,.16);font-weight:500;color:var(--rose)}
+.cbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.cbtns .btn.small{font-size:15px}
+/* "We did 💛": small, quiet, her side only */
+.did{display:flex;align-items:center;justify-content:center;gap:9px;margin:16px auto 0;font-size:15px;color:var(--muted);cursor:pointer;width:fit-content;padding:8px 14px;border-radius:999px;border:1px solid var(--edge);background:var(--glass2)}
+.did input{width:20px;height:20px;accent-color:#d98aa2;margin:0}
+.did:has(input:checked){color:var(--rose);border-color:rgba(214,140,165,.5);background:var(--roseBg)}
+.did.in-cal{margin:12px 0 2px}
+/* History */
+.top-btns{display:flex;align-items:center}
+.back{font-size:30px;line-height:1}
+.hist-title{font-size:17px;font-weight:600;color:var(--text)}
+.histpad{padding-top:6px}
+.hday{padding:6px 14px 8px;margin:12px 0;border-radius:20px}
+.hd{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 0 4px;font-size:13px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;font-weight:500}
+.hmk{display:flex;gap:6px;flex-wrap:wrap;text-transform:none;letter-spacing:0}
+.tag.did{background:var(--roseBg);color:var(--rose)}
+.he{display:flex;gap:12px;padding:10px 0;border-top:1px solid rgba(120,124,160,.12)}
+.hday .he:first-of-type,.hd+.he{border-top:0}
+.hic{flex:none;width:38px;height:38px;border-radius:24%;box-shadow:0 2px 8px rgba(70,72,110,.18)}
+.hic.hnote{display:flex;align-items:center;justify-content:center;background:rgba(150,154,185,.2);color:var(--muted);box-shadow:none;font-size:18px}
+.hb{min-width:0;flex:1}
+.hh{font-size:13px;color:var(--muted)} .hh b{color:var(--text);font-weight:600}
+.he.them .hh b{color:#7466b8}
+.hl{font-size:17px;font-weight:600;letter-spacing:-.005em}
+.hpos{display:inline-block;margin-left:8px;font-size:12.5px;font-weight:500;color:#9a6a22;background:rgba(240,181,92,.2);border-radius:999px;padding:1px 8px;vertical-align:2px}
+.hbt{display:block;font-size:13px;font-weight:400;color:var(--muted)}
+.hn{margin-top:4px;font-size:15px;color:#454860;overflow-wrap:anywhere}
+.hnone{font-size:14px;color:var(--faint);padding:8px 0 6px}
+.hist-empty{padding:18px;margin:14px 0;border-radius:20px;text-align:center;font-size:15px;color:var(--muted)}
+.hist-foot{text-align:center;margin:14px 0 4px}
+.cal{padding:10px 8px 12px;border-radius:22px;margin-top:6px}
+.cal-h{display:flex;align-items:center;justify-content:space-between;font-size:17px;padding:0 2px 4px}
+.cal-h .iconbtn{font-size:26px;line-height:1}
+.cal-h .iconbtn[disabled]{opacity:.25}
+.cal-dow{display:grid;grid-template-columns:repeat(7,1fr);text-align:center;font-size:12px;color:var(--faint);padding-bottom:4px}
+.cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.cc{position:relative;height:58px;border-radius:12px;border:1px solid transparent;background:rgba(255,255,255,.5);font:inherit;color:var(--text);padding:3px 0 0;cursor:pointer;display:flex;flex-direction:column;align-items:center}
+.cc.blank{background:none;pointer-events:none}
+.cc.per{background:var(--roseBg);border-color:rgba(214,140,165,.35)}
+.cc.fut{opacity:.5}
+.cc.today .dn{background:var(--amber);color:var(--amberText);border-radius:999px;min-width:20px;padding:0 5px}
+.cc.sel{border-color:var(--lilac);box-shadow:0 0 0 1px var(--lilac) inset}
+.dn{font-size:12.5px;line-height:19px;text-align:center}
+.ics{display:flex;gap:2px;margin-top:3px;height:19px;justify-content:center}
+.ics img{width:19px;height:19px;border-radius:24%}
+.ics i{width:19px}
+.dd{position:absolute;right:2px;bottom:1px;font-size:11px;line-height:1}
+.dnote{position:absolute;left:5px;bottom:5px;width:5px;height:5px;border-radius:50%;background:var(--lilac);opacity:.7}
+.cal-key{display:flex;gap:12px;flex-wrap:wrap;justify-content:center;font-size:12px;color:var(--muted);padding:10px 4px 0}
+.cal-key .ic{width:1.2em;height:1.2em;margin-right:3px}
+.ics img.me{box-shadow:0 0 0 1.5px rgba(240,181,92,.95)}
+.ics img.th{box-shadow:0 0 0 1.5px rgba(116,102,184,.75)}
+.cal-key b{font-weight:500}.kme{color:#9a6a22}.kth{color:var(--lilac)}

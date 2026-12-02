@@ -99,7 +99,10 @@
   <section id="s-home" class="screen hidden">
     <header class="top">
       <div class="brand"><span class="mini"><i></i><i></i><i></i></span>Porch Light</div>
-      <button class="iconbtn" id="btnSettings" aria-label="Settings">⚙︎</button>
+      <span class="top-btns">
+        <button class="iconbtn" id="btnHistory" aria-label="History"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/><path d="M8 14h3M8 17h6"/></svg></button>
+        <button class="iconbtn" id="btnSettings" aria-label="Settings">⚙︎</button>
+      </span>
     </header>
     <div class="pad home">
       <div id="matchBanner" class="match hidden">💛 You're on the same page</div>
@@ -140,7 +143,22 @@
           <button class="btn small" id="btnNote">Save</button>
         </div>
         <button class="btn period hidden" id="btnPeriod"><img class="ic" src="icons/moods/drop.webp" alt=""> <span>Period started</span></button>
+        <label class="did hidden" id="didRow"><input type="checkbox" id="didToday"><span>We did 💛</span></label>
       </div>
+    </div>
+  </section>
+
+  <!-- History -->
+  <section id="s-history" class="screen hidden">
+    <header class="top">
+      <button class="iconbtn back" id="btnHistBack" aria-label="Back">‹</button>
+      <div class="hist-title">History</div>
+      <span class="top-btns"></span>
+    </header>
+    <div class="pad histpad">
+      <div class="seg" id="histSeg"><button id="hvList" class="on">List</button><button id="hvCal">Calendar</button></div>
+      <div id="histBody"></div>
+      <div class="hint hist-foot" id="histFoot"></div>
     </div>
   </section>
 
@@ -167,7 +185,8 @@
         <div class="set-t">Period &amp; cycle</div>
         <label class="row"><span>Track my period here</span><input type="checkbox" id="setTracker"></label>
         <div id="cycleSettings">
-          <div class="row"><span>Unavailable for</span><span class="step" data-k="periodDays" data-min="1" data-max="10"><button>−</button><span></span><button>+</button></span></div>
+          <div class="row"><span>Unavailable for (estimate)</span><span class="step" data-k="periodDays" data-min="1" data-max="10"><button>−</button><span></span><button>+</button></span></div>
+          <label class="row"><span>Use my real average once I've confirmed 2+ periods</span><input type="checkbox" id="setPeriodAuto"></label>
           <div class="row"><span>"Starting soon" note from day</span><span class="step" data-k="soonDay" data-min="15" data-max="40"><button>−</button><span></span><button>+</button></span></div>
           <label class="row"><span>Cycle length: use my average</span><input type="checkbox" id="setCycleAuto"></label>
           <div class="row" id="cycleManualRow"><span>Cycle length (days)</span><span class="step" data-k="cycleDays" data-min="20" data-max="45"><button>−</button><span></span><button>+</button></span></div>
@@ -175,6 +194,8 @@
           <div class="row"><span>…and ends (days after)</span><span class="step" data-k="fertileAfter" data-min="0" data-max="4"><button>−</button><span></span><button>+</button></span></div>
           <label class="row"><span>Show my partner the fertile window</span><input type="checkbox" id="setShareFertile"></label>
           <label class="row"><span>Show my partner "starting soon"</span><input type="checkbox" id="setShareSoon"></label>
+          <label class="row"><span>Show the “We did 💛” box on my home screen</span><input type="checkbox" id="setShowDid"></label>
+          <div class="hint">“We did” is saved only in your private document. Your partner's phone can't read it, and it never goes in a notification.</div>
           <div class="hint" id="setPredict"></div>
           <div class="set-t">History</div>
           <div class="hist" id="periodHist"></div>

@@ -8,7 +8,7 @@ from playwright.async_api import async_playwright
 BASE = 'http://127.0.0.1:8611/'
 FS = 'http://127.0.0.1:8391'
 PROJECT = 'demo-porch'
-SHOTS = '/workspace/couples-app/shots'
+SHOTS = os.environ.get('PL_SHOTS', '/workspace/porch-light-shots/ui-test-scratch')
 os.makedirs(SHOTS, exist_ok=True)
 UA = ('Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 '
       '(KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1')
