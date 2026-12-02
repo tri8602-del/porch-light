@@ -2,13 +2,13 @@
    Dates are local calendar days as 'YYYY-MM-DD'. Everything here is an estimate. */
 (function (root) {
   'use strict';
-  const DEFAULTS = { periodDays: 5, soonDay: 25, cycleDays: 28, cycleAuto: true, fertileBefore: 5, fertileAfter: 1, shareFertile: true, shareSoon: true };
+  const DEFAULTS = { periodDays: 5, periodAuto: true, soonDay: 25, cycleDays: 28, cycleAuto: true, fertileBefore: 5, fertileAfter: 1, shareFertile: true, shareSoon: true };
   const LIMITS = { periodDays: [1, 10], soonDay: [15, 40], cycleDays: [20, 45], fertileBefore: [0, 8], fertileAfter: [0, 4] };
   const isDay = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
   function cfgOf(c) {
     const o = { ...DEFAULTS, ...(c || {}) };
     for (const [k, [lo, hi]] of Object.entries(LIMITS)) { const n = Math.round(Number(o[k])); o[k] = Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : DEFAULTS[k]; }
-    o.cycleAuto = o.cycleAuto !== false; o.shareFertile = o.shareFertile !== false; o.shareSoon = o.shareSoon !== false;
+    o.cycleAuto = o.cycleAuto !== false; o.periodAuto = o.periodAuto !== false; o.shareFertile = o.shareFertile !== false; o.shareSoon = o.shareSoon !== false;
     return o;
   }
   function addDays(s, n) { const [y, m, d] = s.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + n)).toISOString().slice(0, 10); }
@@ -19,11 +19,22 @@
       if (!e || !isDay(e.start)) continue;
       const x = { start: e.start };
       if (isDay(e.end) && e.end >= e.start) { x.end = e.end; if (e.early) x.early = true; }
+      else if (isDay(e.going) && e.going >= e.start) x.going = e.going;   // "still going" as of this day (no confirmed end yet)
       seen.set(x.start, x);
     }
     return [...seen.values()].sort((a, b) => a.start.localeCompare(b.start));
   }
-  function effEnd(e, cfg) { return isDay(e.end) ? e.end : addDays(e.start, cfg.periodDays - 1); }
+  // Last day of a period: the confirmed end if there is one, otherwise the estimate (periodDays from the start).
+  // Each "Still going" tap pushes the estimate to the day after the day it was tapped, so it never runs on unconfirmed for long.
+  function effEnd(e, cfg) {
+    if (isDay(e.end)) return e.end;
+    const est = addDays(e.start, cfg.periodDays - 1);
+    return isDay(e.going) && addDays(e.going, 1) > est ? addDays(e.going, 1) : est;
+  }
+  // Real lengths (days) of periods whose end date was confirmed (or imported / entered), newest last.
+  function periodLengths(h) {
+    return h.filter(e => isDay(e.end)).map(e => diff(e.start, e.end) + 1).filter(n => n >= 1 && n <= 14);
+  }
   // On her period today? Auto-ends after periodDays; "Period ended" early sets end=today+early (available from then).
   function activeEntry(e, today, cfg) {
     if (!e || !isDay(e.start) || today < e.start) return false;
@@ -41,11 +52,16 @@
     return { len: Math.round(r.reduce((a, b) => a + b, 0) / r.length), avg: true, n: r.length };
   }
   function summary(hist, cfgIn, today) {
-    const cfg = cfgOf(cfgIn), h = clean(hist);
+    const raw = cfgOf(cfgIn), h = clean(hist);
+    // The estimate stays at the setting (5 by default) until two real lengths are known; then it follows her average.
+    const lens = periodLengths(h).slice(-6);
+    const estAuto = raw.periodAuto && lens.length >= 2;
+    const est = estAuto ? Math.min(LIMITS.periodDays[1], Math.max(LIMITS.periodDays[0], Math.round(lens.reduce((a, b) => a + b, 0) / lens.length))) : raw.periodDays;
+    const cfg = { ...raw, periodDays: est };
     const past = h.filter(e => e.start <= today), last = past[past.length - 1] || null;
     const current = last && activeEntry(last, today, cfg) ? last : null;
     const cl = cycleLength(h, cfg);
-    const out = { cfg, history: h, last, current, day: current ? diff(current.start, today) + 1 : null, endsOn: current ? effEnd(current, cfg) : null,
+    const out = { cfg: raw, cfgEff: cfg, est, estAuto, estFrom: lens.length, history: h, last, current, day: current ? diff(current.start, today) + 1 : null, endsOn: current ? effEnd(current, cfg) : null,
       cycleLen: cl.len, cycleAvg: cl.avg, next: null, nextEnd: null, soon: false, soonFrom: null, fertile: null, inFertile: false, dayOfCycle: null };
     if (last) {
       out.dayOfCycle = diff(last.start, today) + 1;
@@ -56,6 +72,9 @@
       // this cycle's estimated window; once it has passed, show the next cycle's
       let base = out.next, ov, k = 0;
       do { ov = addDays(base, -14); if (today <= addDays(ov, cfg.fertileAfter)) break; base = addDays(base, cl.len); } while (++k < 3);
+      // a recent period that ran out on its estimate with no confirmed end: ask her to confirm (up to a week)
+      const le = effEnd(last, cfg);
+      out.confirm = !last.end && today >= le && today <= addDays(le, 7) ? { start: last.start, estEnd: le, ongoing: !!current } : null;
       out.fertile = { from: addDays(ov, -cfg.fertileBefore), to: addDays(ov, cfg.fertileAfter), ovulation: ov };
       out.inFertile = !current && today >= out.fertile.from && today <= out.fertile.to;
     }
@@ -66,8 +85,9 @@
     const s = summary(hist, cfgIn, today);
     const cur = s.last ? { start: s.last.start } : null;
     if (cur && s.last.end) { cur.end = s.last.end; if (s.last.early) cur.early = true; }
+    else if (cur && s.last.going) cur.going = s.last.going;
     return {
-      cur, periodDays: s.cfg.periodDays,
+      cur, periodDays: s.est,
       soon: s.cfg.shareSoon && s.last ? { from: s.soonFrom, next: s.next } : null,
       fertile: s.cfg.shareFertile && s.fertile ? { from: s.fertile.from, to: s.fertile.to } : null,
     };
@@ -112,7 +132,7 @@
     const cycle = cfgOf({ ...base, periodDays: median, cycleAuto: true, soonDay: avg.avg ? avg.len - 3 : base.soonDay });
     return { merged, cycle, avgCycle: avg.len, avgFrom: avg.n, typicalLength: median };
   }
-  const api = { encodeImport, parseImport, importPlan, DEFAULTS, LIMITS, cfgOf, addDays, diff, clean, effEnd, activeEntry, summary, publicView, publicNow };
+  const api = { periodLengths, encodeImport, parseImport, importPlan, DEFAULTS, LIMITS, cfgOf, addDays, diff, clean, effEnd, activeEntry, summary, publicView, publicNow };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.PLCycle = api;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

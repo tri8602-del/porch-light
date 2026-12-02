@@ -1,6 +1,6 @@
 // Firestore rules tests for Porch Light (run against the emulator on 127.0.0.1:8391).
 import { initializeTestEnvironment, assertSucceeds, assertFails } from '@firebase/rules-unit-testing';
-import { doc, setDoc, getDoc, updateDoc, deleteDoc, collection, getDocs, query, where, arrayUnion, Timestamp, serverTimestamp } from 'firebase/firestore';
+import { doc, setDoc, getDoc, updateDoc, deleteDoc, collection, getDocs, query, where, arrayUnion, arrayRemove, Timestamp, serverTimestamp } from 'firebase/firestore';
 import fs from 'node:fs';
 
 const env = await initializeTestEnvironment({
@@ -80,8 +80,43 @@ await t('partner cannot remove owner', assertFails(updateDoc(doc(M, 'plCouples/c
 await t('partner may edit names', assertSucceeds(updateDoc(doc(M, 'plCouples/c1'), { names: { owner: 'A', partner: 'B2' } })));
 await t('stranger cannot edit names', assertFails(updateDoc(doc(X, 'plCouples/c1'), { names: { owner: 'x', partner: 'y' } })));
 await t('partner cannot delete couple', assertFails(deleteDoc(doc(M, 'plCouples/c1'))));
+// ---- "We did" (private doc) ----
+await t('did: she saves private "we did" days', assertSucceeds(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { did: ['2026-12-01'] }, { merge: true })));
+await t('did: arrayUnion / arrayRemove work', (async () => { await assertSucceeds(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { did: arrayUnion('2026-12-02') }, { merge: true })); await assertSucceeds(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { did: arrayRemove('2026-12-02') }, { merge: true })); })());
+await t('did: partner cannot read it', assertFails(getDoc(doc(M, 'plCouples/c1/private/ownerA'))));
+await t('did: partner cannot write it', assertFails(setDoc(doc(M, 'plCouples/c1/private/ownerA'), { did: ['2026-12-03'] }, { merge: true })));
+await t('did: partner cannot write one under his own uid either (not a place for it)', assertFails(setDoc(doc(M, 'plCouples/c1/private/partnerB'), { did: ['2026-12-03'], extra: 1 })));
+await t('did: stranger cannot read it', assertFails(getDoc(doc(X, 'plCouples/c1/private/ownerA'))));
+await t('did: must be a list', assertFails(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { did: 'yes' }, { merge: true })));
+await t('did: size is capped', assertFails(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { did: Array.from({ length: 3001 }, (_, i) => 'd' + i) }, { merge: true })));
+await t('did: not allowed on the shared status doc', assertFails(setDoc(doc(L, 'plCouples/c1/people/ownerA'), { did: true }, { merge: true })));
+await t('did: period history still saves next to it', assertSucceeds(setDoc(doc(L, 'plCouples/c1/private/ownerA'), { periodHistory: [{ start: '2026-11-16', going: '2026-11-20' }] }, { merge: true })));
+await t('did: and the did list is still there afterwards', (async () => { const d = (await getDoc(doc(L, 'plCouples/c1/private/ownerA'))).data(); if (!(d.did || []).includes('2026-12-01')) throw new Error('did lost'); })());
+// ---- history log ----
+const entry = (uid, o = {}) => ({ uid, kind: 'mood', level: 3.4, at: serverTimestamp(), ...o });
+await t('log: she adds her mood entry', assertSucceeds(setDoc(doc(L, 'plCouples/c1/log/e1'), entry('ownerA'))));
+await t('log: he adds his mood entry', assertSucceeds(setDoc(doc(M, 'plCouples/c1/log/e2'), entry('partnerB', { level: 5 }))));
+await t('log: both can read all entries', (async () => { await assertSucceeds(getDocs(collection(L, 'plCouples/c1/log'))); await assertSucceeds(getDoc(doc(L, 'plCouples/c1/log/e2'))); await assertSucceeds(getDoc(doc(M, 'plCouples/c1/log/e1'))); })());
+await t('log: stranger cannot read', assertFails(getDocs(collection(X, 'plCouples/c1/log'))));
+await t('log: unauthenticated cannot read', assertFails(getDoc(doc(U, 'plCouples/c1/log/e1'))));
+await t('log: cannot write an entry as the other person', assertFails(setDoc(doc(M, 'plCouples/c1/log/e3'), entry('ownerA'))));
+await t('log: stranger cannot write', assertFails(setDoc(doc(X, 'plCouples/c1/log/e4'), entry('stranger'))));
+await t('log: level out of range rejected', assertFails(setDoc(doc(L, 'plCouples/c1/log/e5'), entry('ownerA', { level: 6 }))));
+await t('log: mood entry needs a level', assertFails(setDoc(doc(L, 'plCouples/c1/log/e6'), { uid: 'ownerA', kind: 'mood', at: serverTimestamp() })));
+await t('log: note entry ok (with and without level)', (async () => { await assertSucceeds(setDoc(doc(L, 'plCouples/c1/log/n1'), { uid: 'ownerA', kind: 'note', level: 4, note: 'hi', at: serverTimestamp() })); await assertSucceeds(setDoc(doc(L, 'plCouples/c1/log/n2'), { uid: 'ownerA', kind: 'note', level: null, note: 'hi', at: serverTimestamp() })); })());
+await t('log: note over 140 chars rejected', assertFails(setDoc(doc(L, 'plCouples/c1/log/n3'), { uid: 'ownerA', kind: 'note', note: 'x'.repeat(141), at: serverTimestamp() })));
+await t('log: empty note entry rejected', assertFails(setDoc(doc(L, 'plCouples/c1/log/n4'), { uid: 'ownerA', kind: 'note', note: '', at: serverTimestamp() })));
+await t('log: unknown field rejected (no place to hide a "we did")', assertFails(setDoc(doc(L, 'plCouples/c1/log/e7'), entry('ownerA', { did: true }))));
+await t('log: unknown kind rejected', assertFails(setDoc(doc(L, 'plCouples/c1/log/e8'), entry('ownerA', { kind: 'other' }))));
+await t('log: an entry time in the future rejected', assertFails(setDoc(doc(L, 'plCouples/c1/log/e9'), entry('ownerA', { at: Timestamp.fromMillis(Date.now() + 3600e3) }))));
+await t('log: a back-filled earlier time is accepted', assertSucceeds(setDoc(doc(L, 'plCouples/c1/log/bm-1'), entry('ownerA', { at: Timestamp.fromMillis(Date.now() - 3600e3), bf: true }))));
+await t('log: she can update her own entry (quick re-drag)', assertSucceeds(updateDoc(doc(L, 'plCouples/c1/log/e1'), { level: 4.2, at: serverTimestamp() })));
+await t('log: he cannot change her entry', assertFails(updateDoc(doc(M, 'plCouples/c1/log/e1'), { level: 1 })));
+await t('log: he cannot delete her entry', assertFails(deleteDoc(doc(M, 'plCouples/c1/log/e1'))));
+await t('log: she can delete her own entry', assertSucceeds(deleteDoc(doc(L, 'plCouples/c1/log/n2'))));
 await t('owner can disconnect partner', assertSucceeds(updateDoc(doc(L, 'plCouples/c1'), { members: ['ownerA'], joinCode: '' })));
 await t('disconnected partner can no longer read', assertFails(getDoc(doc(M, 'plCouples/c1/people/ownerA'))));
+await t('disconnected partner can no longer read the history log', assertFails(getDocs(collection(M, 'plCouples/c1/log'))));
 await t('expired invite cannot be used', (async () => {
   await env.withSecurityRulesDisabled(async c => { await setDoc(doc(c.firestore(), 'plInvites/OLDOLDOL'), { cid: 'c1', expires: Timestamp.fromMillis(Date.now() - 1000) }); });
   await assertFails(updateDoc(doc(X, 'plCouples/c1'), { members: arrayUnion('stranger'), joinCode: 'OLDOLDOL' }));

@@ -64,5 +64,36 @@ ok('import merges: same start replaced, others kept, sorted', JSON.stringify(pla
 ok('import sets typical length (median 5), average on, soon = avg − 3', plan.cycle.periodDays === 5 && plan.cycle.cycleAuto === true && plan.avgCycle === 27 && plan.cycle.soonDay === 24, JSON.stringify([plan.cycle, plan.avgCycle]));
 ok('fertile window rolls to the next cycle once this one has passed', (() => { const f = CY.summary([{ start: d(24) }], {}, T).fertile; return f.ovulation === CY.addDays(d(24), 28 + 14); })());
 
+// ---- confirm / extend / real lengths ----
+{ const sm = CY.summary([{ start: d(4) }], {}, T);   // today is day 5 of 5 → last estimated day
+  ok('last estimated day: asks "is it over?" (still unavailable)', sm.current && sm.confirm && sm.confirm.ongoing === true && sm.confirm.estEnd === T, JSON.stringify(sm.confirm));
+  ok('earlier days: no question yet', !CY.summary([{ start: d(2) }], {}, T).confirm);
+  const g = CY.summary([{ start: d(4), going: T }], {}, T);
+  ok('"Still going" on the last day → unavailable one more day (day 5 → ends tomorrow)', g.current && g.endsOn === CY.addDays(T, 1) && !g.confirm, JSON.stringify([g.endsOn, g.confirm]));
+  const g2 = CY.summary([{ start: d(4), going: T }], {}, CY.addDays(T, 1));
+  ok('next day: asks again (day 6)', g2.current && g2.day === 6 && g2.confirm && g2.confirm.ongoing, JSON.stringify([g2.day, g2.confirm]));
+  const g3 = CY.summary([{ start: d(4), going: T }], {}, CY.addDays(T, 2));
+  ok('ignored for a day → auto-ends, and asks to confirm', !g3.current && g3.confirm && g3.confirm.ongoing === false && g3.confirm.estEnd === CY.addDays(T, 1), JSON.stringify(g3.confirm));
+  ok('partner: "still going" extends what he sees (ends around tomorrow, day 5 of 6)', (() => { const n = CY.publicNow(CY.publicView([{ start: d(4), going: T }], {}, T), T); return n.active && n.endsOn === CY.addDays(T, 1) && n.length === 6 && n.day === 5; })());
+  const p1 = CY.summary([{ start: d(8) }], {}, T);
+  ok('auto-ended 3 days ago with no confirmation → pending confirm, not unavailable', !p1.current && p1.confirm && p1.confirm.estEnd === d(4), JSON.stringify(p1.confirm));
+  ok('a confirmed end (even the same date) clears the question', !CY.summary([{ start: d(8), end: d(4) }], {}, T).confirm);
+  ok('an old unconfirmed period (over a week ago) is not asked about', !CY.summary([{ start: d(20) }], {}, T).confirm);
+  ok('early end today: no question, available', (() => { const e = CY.summary([{ start: d(4), end: T, early: true }], {}, T); return !e.current && !e.confirm; })());
+  ok('clean keeps "going" only while there is no confirmed end', JSON.stringify(CY.clean([{ start: d(4), going: T }, { start: d(40), end: d(36), going: d(37) }])) === JSON.stringify([{ start: d(40), end: d(36) }, { start: d(4), going: T }]));
+  ok('going before the start is dropped', !('going' in CY.clean([{ start: d(4), going: d(9) }])[0]));
+}
+{ const h = [{ start: d(80), end: d(77) }, { start: d(52), end: d(48) }];   // real lengths 4 and 5
+  const a = CY.summary([{ start: d(2) }, ...h].sort((x, y) => x.start.localeCompare(y.start)), {}, T);
+  ok('two real lengths (4, 5) → estimate follows the average (5)', a.estAuto && a.est === 5 && a.estFrom === 2, JSON.stringify([a.est, a.estAuto]));
+  const h4 = [{ start: d(80), end: d(77) }, { start: d(52), end: d(49) }, { start: d(2) }];   // 4 and 4
+  const b = CY.summary(h4, {}, T);
+  ok('real lengths 4 and 4 → current period is estimated at 4 days (ends in 1 day)', b.est === 4 && b.endsOn === CY.addDays(d(2), 3) && b.nextEnd === CY.addDays(b.next, 3), JSON.stringify([b.est, b.endsOn]));
+  ok('partner sees the same estimate', CY.publicNow(CY.publicView(h4, {}, T), T).length === 4);
+  ok('with only one real length the 5-day default stays', (() => { const x = CY.summary([{ start: d(52), end: d(49) }, { start: d(2) }], {}, T); return x.est === 5 && !x.estAuto; })());
+  ok('"use my average" off → the setting wins', CY.summary(h4, { periodAuto: false, periodDays: 6 }, T).est === 6);
+  ok('average is capped at 10 days and uses the last 6', (() => { const big = [0, 1, 2, 3, 4, 5, 6].map(i => ({ start: d(300 - i * 30), end: CY.addDays(d(300 - i * 30), i < 1 ? 13 : 3) })); const x = CY.summary(big, {}, T); return x.estFrom === 6 && x.est === 4; })());
+}
+
 console.log(`\nCYCLE: ${res.filter(Boolean).length}/${res.length} passed`);
 process.exit(res.every(Boolean) ? 0 : 1);

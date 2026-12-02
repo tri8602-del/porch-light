@@ -1,6 +1,6 @@
 /* Porch Light — a private two-person status app. */
 'use strict';
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const CY = window.PLCycle;
 const CFG = window.PL_CONFIG || {};
 const LEVELS = [null,
@@ -45,6 +45,8 @@ function ms(t) { if (!t) return null; if (typeof t === 'number') return t; if (t
 function today() { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function parseDay(s) { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, m - 1, d); }
 function fmtDay(s) { return parseDay(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
+function esc(x) { return String(x == null ? '' : x).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]); }
+function dayKey(t) { const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }
 function dayDiff(a, b) { return Math.round((parseDay(b) - parseDay(a)) / 864e5); }
 // "Updated Today · 9:12 PM" / "Yesterday · 8:40 PM" / "Tue, Nov 17 · 8:40 PM"
 function fmtUpdated(t) {
@@ -109,6 +111,8 @@ const coupleRef = () => db.collection('plCouples').doc(S.cid);
 const meRef = () => coupleRef().collection('people').doc(S.user.uid);
 // Her full period history + cycle settings: readable only by her.
 const privRef = () => coupleRef().collection('private').doc(S.user.uid);
+// Mood + note history: one small entry per change (both of you can read it; you only write your own).
+const logCol = () => coupleRef().collection('log');
 
 // ---------- invite code from link ----------
 let linkCode = cleanCode(qs.get('j') || '');
@@ -272,6 +276,7 @@ function openCouple(cid) {
   S.unsub.push(coupleRef().collection('people').onSnapshot(q => {
     q.docChanges().forEach(ch => { if (ch.type === 'removed') delete S.people[ch.doc.id]; else S.people[ch.doc.id] = ch.doc.data({ serverTimestamps: 'estimate' }); });
     render();
+    if (S.people[S.user.uid] && !q.metadata.fromCache) backfillLog();
   }, () => {}));
   S.priv = {};
   S.unsub.push(privRef().onSnapshot(d => { S.priv = d.exists ? d.data() : {}; S.privLoaded = true; render(); }, () => {}));
@@ -340,8 +345,39 @@ async function setLevel(v) {
   v = Math.min(5, Math.max(1, Math.round(v * 20) / 20));
   S.people[S.user.uid] = { ...(S.people[S.user.uid] || {}), level: v, at: Date.now(), until: null };
   render(); flashSaved();
-  try { await meRef().set({ level: v, at: FV().serverTimestamp(), until: null }, { merge: true }); }
+  try { await meRef().set({ level: v, at: FV().serverTimestamp(), until: null }, { merge: true }); logEvent('mood', v); }
   catch (e) { toast("Couldn't save — check your connection"); }
+}
+// ---------- history log (starts with this version; nothing older was ever stored) ----------
+// Quick re-drags within 90 seconds update the same entry instead of adding a new one.
+async function logEvent(kind, level, note) {
+  if (!S.cid || !S.user) return;
+  try {
+    const L = S.lastLog;
+    if (kind === 'mood' && L && L.kind === 'mood' && Date.now() - L.t < 90e3) {
+      L.t = Date.now();
+      await logCol().doc(L.id).update({ level, at: FV().serverTimestamp() });
+      return;
+    }
+    const ref = logCol().doc();
+    S.lastLog = { id: ref.id, kind, t: Date.now() };
+    const d = { uid: S.user.uid, kind, level: isLv(level) ? level : null, at: FV().serverTimestamp() };
+    if (kind === 'note') d.note = note;
+    await ref.set(d);
+  } catch (e) { console.warn('history entry not saved', e && e.code); }
+}
+// One-time: keep the status each person already had when this version first opened, so the log doesn't start empty.
+async function backfillLog() {
+  const R = roles(), me = S.people[R.uid], key = 'pl_logSeed_' + S.cid;
+  if (!me || localStorage.getItem(key)) return;
+  localStorage.setItem(key, '1');
+  const short = R.uid.slice(0, 8);
+  try {
+    const at = ms(me.at);
+    if (isLv(me.level) && at) await logCol().doc(`bm-${short}-${at}`).set({ uid: R.uid, kind: 'mood', level: me.level, at: firebase.firestore.Timestamp.fromMillis(at), bf: true });
+    const nAt = ms(me.noteAt);
+    if (me.note && nAt) await logCol().doc(`bn-${short}-${nAt}`).set({ uid: R.uid, kind: 'note', level: isLv(me.level) ? me.level : null, note: me.note, at: firebase.firestore.Timestamp.fromMillis(nAt), bf: true });
+  } catch (e) { localStorage.removeItem(key); }
 }
 async function setUntil(t) {
   if (!S.cid) return;
@@ -409,7 +445,11 @@ function flashSaved() { const t = $('savedTick'); t.textContent = '✓ Saved'; c
 
 $('btnNote').onclick = async () => {
   const note = $('noteInput').value.trim().slice(0, 140);
-  try { await meRef().set({ note, noteAt: FV().serverTimestamp() }, { merge: true }); toast(note ? 'Note saved' : 'Note cleared'); }
+  try {
+    await meRef().set({ note, noteAt: FV().serverTimestamp() }, { merge: true }); toast(note ? 'Note saved' : 'Note cleared');
+    const me = S.people[S.user.uid] || {};
+    if (note) logEvent('note', isLv(me.level) && !isStale(me) ? me.level : null, note);
+  }
   catch { toast("Couldn't save — check your connection"); }
 };
 
@@ -418,8 +458,8 @@ function cyc() { return CY.summary((S.priv || {}).periodHistory, (S.priv || {}).
 async function savePriv(patch) {
   const next = { periodHistory: CY.clean((S.priv || {}).periodHistory), cycle: CY.cfgOf((S.priv || {}).cycle), ...patch };
   next.periodHistory = CY.clean(next.periodHistory).slice(-48);
-  S.priv = next; render();
-  await privRef().set(next);
+  S.priv = { ...(S.priv || {}), ...next }; render();
+  await privRef().set(next, { merge: true });   // merge: never touches the private "did" list
   await publishCycle(true);
 }
 // Share only what she allows (current period, and optionally "starting soon" / fertile dates).
@@ -442,7 +482,7 @@ function openPeriodSheet(mode, entry) {
   $('psEnd').value = entry && entry.end ? entry.end : '';
   $('psEndRow').classList.toggle('hidden', mode === 'start');
   $('btnPsDelete').classList.toggle('hidden', mode !== 'edit');
-  $('psHint').textContent = mode === 'start' ? `Pick an earlier day if you forgot to mark it. You'll show as unavailable for ${cfg.periodDays} days from the start, unless you tap Period ended sooner.`
+  $('psHint').textContent = mode === 'start' ? `Pick an earlier day if you forgot to mark it. You'll show as unavailable for ${cfg.periodDays} days from the start, unless you tap Period’s over sooner.`
     : `Leave the end date blank to count ${cfg.periodDays} days.`;
   $('periodSheet').classList.remove('hidden');
 }
@@ -463,12 +503,24 @@ $('btnPsDelete').onclick = async () => {
   try { await savePriv({ periodHistory: CY.clean((S.priv || {}).periodHistory).filter(e => e.start !== psOrig) }); $('periodSheet').classList.add('hidden'); toast('Deleted'); fillSettings(true); }
   catch { toast("Couldn't save"); }
 };
+// Confirm how it really went. "Period's over" saves today as the real last day (she shows as available again right away);
+// "Still going" keeps her unavailable one more day and asks again then; a late "yes it ended <estimate>" just confirms the estimate.
+async function setPeriodEnd(kind) {
+  const c = cyc(), t = today(), tgt = c.current || (c.confirm && c.last);
+  if (!tgt) return;
+  const hist = c.history.map(e => {
+    if (e.start !== tgt.start) return e;
+    if (kind === 'over') return { start: e.start, end: t, early: true };
+    if (kind === 'est') return { start: e.start, end: CY.effEnd(e, c.cfgEff) };
+    return { start: e.start, going: t };
+  });
+  try { await savePriv({ periodHistory: hist }); toast(kind === 'going' ? 'Okay — still going. I’ll ask again tomorrow' : 'Saved — thanks for confirming'); }
+  catch { toast("Couldn't save — check your connection"); }
+}
 $('btnPeriod').onclick = async () => {
   const c = cyc();
   if (!c.current) { openPeriodSheet('start'); return; }
-  const t = today();
-  const hist = c.history.map(e => e.start === c.current.start ? { start: e.start, end: t, early: true } : e);
-  try { await savePriv({ periodHistory: hist }); toast('Period ended'); } catch { toast("Couldn't save — check your connection"); }
+  setPeriodEnd('over');
 };
 $('btnAddPast').onclick = () => openPeriodSheet('add');
 
@@ -594,9 +646,14 @@ function render() {
   if (showNote && document.activeElement !== $('noteInput')) $('noteInput').value = me.note || '';
 
   // Period toggle
-  $('btnPeriod').classList.toggle('hidden', !iTrack);
+  const asking = !!(C && C.confirm);   // the "is it over?" question below replaces the button on the last day
+  $('btnPeriod').classList.toggle('hidden', !iTrack || !!(asking && C.confirm.ongoing));
   $('btnPeriod').classList.toggle('on', onPeriod);
-  $('btnPeriod').querySelector('span').textContent = onPeriod ? 'Period ended' : 'Period started';
+  $('btnPeriod').querySelector('span').textContent = onPeriod ? 'Period’s over' : 'Period started';
+  // "We did 💛": her side only, never written anywhere her partner can read
+  const showDid = iTrack && localStorage.getItem('pl_showDid') !== '0';
+  $('didRow').classList.toggle('hidden', !showDid);
+  if (showDid) $('didToday').checked = didSet().has(today());
   const box = $('cycleBox');
   if (C) {
     const L = [];
@@ -609,14 +666,142 @@ function render() {
       if (C.inFertile) L.push(`<div class="ln fert">${ICON('leaf')} <span><b>Fertile window</b> · ends ${fmtDay(C.fertile.to)}</span></div>`);
       else if (t < C.fertile.from) L.push(`<div class="ln fert">${ICON('leaf')} <span>Fertile window · ${fmtDay(C.fertile.from)} – ${fmtDay(C.fertile.to)}</span></div>`);
     }
+    if (C.confirm) {
+      const cf = C.confirm;
+      L.push(cf.ongoing
+        ? `<div class="confirm"><div>Is your period over?</div><div class="cbtns"><button class="btn small" id="cfOver">Yes, it’s over</button><button class="btn small ghost" id="cfGoing">Still going</button></div></div>`
+        : `<div class="confirm"><div>Did your period end on ${fmtDay(cf.estEnd)}?</div><div class="cbtns"><button class="btn small" id="cfEst">Yes, ${fmtDay(cf.estEnd)}</button><button class="btn small ghost" id="cfGoing">Still going</button><button class="btn small ghost" id="cfOther">Another date…</button></div></div>`);
+    }
     box.innerHTML = L.join(''); box.classList.remove('hidden');
+    const b = id => $(id);
+    if (b('cfOver')) b('cfOver').onclick = () => setPeriodEnd('over');
+    if (b('cfEst')) b('cfEst').onclick = () => setPeriodEnd('est');
+    if (b('cfGoing')) b('cfGoing').onclick = () => setPeriodEnd('going');
+    if (b('cfOther')) b('cfOther').onclick = () => openPeriodSheet('edit', C.last);
   } else box.classList.add('hidden');
 
   // flip an "until" status to Not tonight right when its time passes
   const next = [untilMs(me), pp ? untilMs(pp) : null].filter(t => t && t > Date.now()).sort((a, b) => a - b)[0];
   clearTimeout(S.untilTimer); if (next) S.untilTimer = setTimeout(render, Math.min(next - Date.now() + 300, 2 ** 31 - 1));
   if (!$('sheet').classList.contains('hidden')) fillSettings(false);
+  renderHistory();
   maybeOpenImportFromHash();
+}
+
+// ---------- "We did 💛": private to her (stored only in her private document) ----------
+const didSet = () => new Set(Array.isArray((S.priv || {}).did) ? S.priv.did : []);
+async function setDid(day, on) {
+  if (!S.user || !/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  const cur = didSet(); if (on) cur.add(day); else cur.delete(day);
+  S.priv = { ...(S.priv || {}), did: [...cur].sort() }; render();
+  try { await privRef().set({ did: on ? FV().arrayUnion(day) : FV().arrayRemove(day) }, { merge: true }); }
+  catch (e) {
+    const back = didSet(); if (on) back.delete(day); else back.add(day);
+    S.priv = { ...(S.priv || {}), did: [...back].sort() }; render();
+    toast("Couldn't save — check your connection");
+  }
+}
+$('didToday').onchange = e => setDid(today(), e.target.checked);
+
+// ---------- History: running list or month calendar ----------
+const H = { mode: localStorage.getItem('pl_histMode') === 'cal' ? 'cal' : 'list', month: null, sel: null, docs: new Map(), unsub: null, err: false, loaded: false };
+function openHistory() {
+  H.month = today().slice(0, 7); H.sel = today(); H.err = false; H.loaded = false;
+  if (H.unsub) H.unsub();
+  H.unsub = logCol().orderBy('at', 'desc').limit(1000).onSnapshot(q => {
+    H.docs = new Map(); H.loaded = true; H.err = false;
+    q.forEach(d => { const x = d.data({ serverTimestamps: 'estimate' }); H.docs.set(d.id, { id: d.id, uid: x.uid, kind: x.kind, level: x.level, note: x.note, t: ms(x.at) || Date.now() }); });
+    renderHistory();
+  }, () => { H.err = true; H.loaded = true; renderHistory(); });
+  show('s-history'); renderHistory();
+}
+function closeHistory() { if (H.unsub) H.unsub(); H.unsub = null; show('s-home'); }
+$('btnHistory').onclick = openHistory;
+$('btnHistBack').onclick = closeHistory;
+$('hvList').onclick = () => { H.mode = 'list'; localStorage.setItem('pl_histMode', 'list'); renderHistory(); };
+$('hvCal').onclick = () => { H.mode = 'cal'; localStorage.setItem('pl_histMode', 'cal'); renderHistory(); };
+
+// Period markers: her own phone uses her full private history; his phone only knows the current period she shares.
+function periodInfo(R) {
+  const iTrack = R.c.tracker === R.uid;
+  if (iTrack) {
+    const C = cyc();
+    return day => { for (const e of C.history) { if (day >= e.start && day <= CY.effEnd(e, C.cfgEff)) return { n: CY.diff(e.start, day) + 1, est: !e.end }; } return null; };
+  }
+  const pp = R.partnerUid ? S.people[R.partnerUid] : null, pub = pp && pp.cyclePub;
+  if (R.c.tracker === R.partnerUid && pub && pub.cur) {
+    const cfg = CY.cfgOf({ periodDays: pub.periodDays }), e = pub.cur, end = CY.effEnd(e, cfg);
+    return day => (day >= e.start && day <= end ? { n: CY.diff(e.start, day) + 1, est: !e.end } : null);
+  }
+  return () => null;
+}
+function histRow(e, R) {
+  const mine = e.uid === R.uid, who = mine ? 'You' : R.partnerName, n = isLv(e.level) ? nearest(e.level) : null;
+  const icon = n ? `<img class="hic" src="${iconSrc(LEVELS[n].icon)}" alt="">` : '<span class="hic hnote" aria-hidden="true">✎</span>';
+  const lab = n ? `<div class="hl">${esc(LEVELS[n].label)}<span class="hpos">${e.level.toFixed(1)}</span>${betweenText(e.level) ? `<span class="hbt">${esc(betweenText(e.level))}</span>` : ''}</div>` : '';
+  const note = e.note ? `<div class="hn">“${esc(e.note)}”</div>` : '';
+  return `<div class="he ${mine ? 'me' : 'them'}" data-t="${e.t}">${icon}<div class="hb"><div class="hh"><b>${esc(who)}</b> · ${esc(fmtTime(e.t))}${e.kind === 'note' && n ? ' · note' : ''}</div>${lab}${note}</div></div>`;
+}
+function dayMarks(day, pi, did, R) {
+  const p = pi(day), m = [];
+  if (p) m.push(`<span class="tag soon">${ICON('drop')}Period · day ${p.n}${p.est ? ' (est.)' : ''}</span>`);
+  if (did && did.has(day)) m.push('<span class="tag did">We did 💛</span>');
+  return m.join('');
+}
+function fullDay(day) { return parseDay(day).toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: parseDay(day).getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined }); }
+function renderHistory() {
+  if ($('s-history').classList.contains('hidden') || !S.couple || !S.user) return;
+  const R = roles(), iTrack = R.c.tracker === R.uid, pi = periodInfo(R), did = iTrack ? didSet() : null;
+  $('hvList').classList.toggle('on', H.mode === 'list'); $('hvCal').classList.toggle('on', H.mode === 'cal');
+  const all = [...H.docs.values()].sort((a, b) => b.t - a.t);
+  const body = $('histBody');
+  if (H.err) { body.innerHTML = '<div class="hist-empty glass">History can’t load right now. If this keeps happening, the app’s Firebase rules need the new <code>log</code> block published.</div>'; $('histFoot').textContent = ''; return; }
+  if (!H.loaded) { body.innerHTML = '<div class="hist-empty muted">Loading…</div>'; return; }
+  const first = all.length ? all[all.length - 1].t : null;
+  $('histFoot').textContent = first ? `Mood history starts ${fullDay(dayKey(first))}. Changes before that weren’t saved.` : 'Mood history starts from the first change you make after this update.';
+  if (H.mode === 'list') {
+    const byDay = new Map();
+    for (const e of all) { const k = dayKey(e.t); if (!byDay.has(k)) byDay.set(k, []); byDay.get(k).push(e); }
+    if (did) for (const d of did) if (!byDay.has(d)) byDay.set(d, []);
+    const days = [...byDay.keys()].sort().reverse();
+    body.innerHTML = days.length ? days.map(d => `<div class="hday"><div class="hd"><span>${esc(d === today() ? 'Today' : fullDay(d))}</span><span class="hmk">${dayMarks(d, pi, did, R)}</span></div>${byDay.get(d).map(e => histRow(e, R)).join('') || '<div class="hnone">No mood changes that day</div>'}</div>`).join('')
+      : '<div class="hist-empty glass">Nothing logged yet. Each time you move the slider or save a note, it will show up here.</div>';
+    body.querySelectorAll('.hday').forEach(el => { el.classList.add('glass'); });
+    return;
+  }
+  // ---- calendar ----
+  const [y, mo] = H.month.split('-').map(Number), firstDow = new Date(y, mo - 1, 1).getDay(), dim = new Date(y, mo, 0).getDate();
+  const perDay = new Map();   // day -> { uid -> latest mood entry }, plus note flag
+  for (const e of all) {
+    const k = dayKey(e.t); if (k.slice(0, 7) !== H.month) continue;
+    const o = perDay.get(k) || { by: {}, note: false, list: [] }; perDay.set(k, o); o.list.push(e);
+    if (e.kind === 'note') o.note = true;
+    if (e.kind === 'mood' && !o.by[e.uid]) o.by[e.uid] = e;   // all is newest first
+  }
+  const t = today(), cur = t.slice(0, 7);
+  let cells = '';
+  for (let i = 0; i < firstDow; i++) cells += '<span class="cc blank"></span>';
+  for (let d = 1; d <= dim; d++) {
+    const day = `${H.month}-${String(d).padStart(2, '0')}`, o = perDay.get(day), p = pi(day), w = did && did.has(day);
+    const ic = u => { const e = o && o.by[u]; return e ? `<img class="${u === R.uid ? 'me' : 'th'}" src="${iconSrc(LEVELS[nearest(e.level)].icon)}" alt="">` : '<i></i>'; };
+    cells += `<button class="cc${p ? ' per' : ''}${day === t ? ' today' : ''}${day === H.sel ? ' sel' : ''}${day > t ? ' fut' : ''}" data-d="${day}" aria-label="${esc(fullDay(day))}"><span class="dn">${d}</span><span class="ics">${ic(R.uid)}${R.partnerUid ? ic(R.partnerUid) : ''}</span>${w ? '<span class="dd">💛</span>' : ''}${o && o.note ? '<span class="dnote"></span>' : ''}</button>`;
+  }
+  const title = new Date(y, mo - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  const sel = H.sel && H.sel.slice(0, 7) === H.month ? H.sel : null;
+  let detail = '';
+  if (sel) {
+    const o = perDay.get(sel), rows = o ? o.list : [];
+    detail = `<div class="hday glass cal-detail" id="calDetail"><div class="hd"><span>${esc(sel === t ? 'Today' : fullDay(sel))}</span><span class="hmk">${dayMarks(sel, pi, did, R)}</span></div>`
+      + (rows.map(e => histRow(e, R)).join('') || '<div class="hnone">No mood changes that day</div>')
+      + (iTrack && sel <= t ? `<label class="did in-cal"><input type="checkbox" id="calDid" ${did.has(sel) ? 'checked' : ''}><span>We did 💛</span></label>` : '') + '</div>';
+  }
+  body.innerHTML = `<div class="cal glass"><div class="cal-h"><button class="iconbtn" id="calPrev" aria-label="Previous month">‹</button><b>${esc(title)}</b><button class="iconbtn" id="calNext" aria-label="Next month" ${H.month >= cur ? 'disabled' : ''}>›</button></div>`
+    + `<div class="cal-dow">${['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<span>${x}</span>`).join('')}</div><div class="cal-grid">${cells}</div>`
+    + `<div class="cal-key"><span><b class="kme">Left: you</b> · <b class="kth">right: ${esc(R.partnerName)}</b></span><span class="k-per">${ICON('drop')}Period</span>${iTrack ? '<span>💛 We did</span>' : ''}</div></div>` + detail;
+  const shift = n => { const d = new Date(y, mo - 1 + n, 1); H.month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; H.sel = null; renderHistory(); };
+  $('calPrev').onclick = () => shift(-1); $('calNext').onclick = () => shift(1);
+  body.querySelectorAll('.cc[data-d]').forEach(b => b.onclick = () => { H.sel = b.dataset.d; renderHistory(); $('calDetail') && $('calDetail').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); });
+  if ($('calDid')) $('calDid').onchange = e => setDid(sel, e.target.checked);
 }
 // ---------- ping: ask your partner to refresh their status ----------
 // Writes pingAt on your own status doc; the scheduled sender (every ~5–15 min) sends them a discreet push.
@@ -663,15 +848,18 @@ function fillSettings(all = true) {
     const C = cyc(), cfg = C.cfg;
     document.querySelectorAll('#cycleSettings .step').forEach(el => { el.querySelector('span').textContent = cfg[el.dataset.k]; });
     $('setCycleAuto').checked = cfg.cycleAuto;
+    $('setPeriodAuto').checked = cfg.periodAuto;
+    $('setShowDid').checked = localStorage.getItem('pl_showDid') !== '0';
     $('cycleManualRow').classList.toggle('hidden', cfg.cycleAuto);
     $('setShareFertile').checked = cfg.shareFertile; $('setShareSoon').checked = cfg.shareSoon;
     const bits = [];
+    bits.push(C.estAuto ? `Period length estimate: ${C.est} days (your average from ${C.estFrom} confirmed periods).` : `Period length estimate: ${C.est} days${cfg.periodAuto ? ' until you have 2 confirmed periods' : ''}.`);
     if (C.next) bits.push(`Next period expected ${fmtDay(C.next)} – ${fmtDay(C.nextEnd)} (${C.cycleAvg ? 'your ' + C.cycleLen + '-day average' : C.cycleLen + '-day cycle'}).`);
     if (C.fertile) bits.push(`Fertile window ${fmtDay(C.fertile.from)} – ${fmtDay(C.fertile.to)}.`);
     $('setPredict').textContent = bits.join(' ');
     const hist = C.history.slice().reverse();
     $('periodHist').innerHTML = hist.length ? hist.slice(0, 12).map(h => {
-      const end = CY.effEnd(h, cfg), n = CY.diff(h.start, end) + 1;
+      const end = CY.effEnd(h, C.cfgEff), n = CY.diff(h.start, end) + 1;
       return `<div class="h" data-s="${h.start}"><span>${fmtDay(h.start)} – ${fmtDay(end)}${h.end ? '' : ' <span class="muted small">(auto)</span>'}</span><span>${n} day${n > 1 ? 's' : ''} ›</span></div>`;
     }).join('') : '<div class="hint">No periods yet.</div>';
     $('periodHist').querySelectorAll('.h').forEach(el => el.onclick = () => openPeriodSheet('edit', C.history.find(e => e.start === el.dataset.s)));
@@ -693,10 +881,12 @@ $('setTracker').onchange = async e => {
 const saveCycle = patch => savePriv({ cycle: { ...CY.cfgOf((S.priv || {}).cycle), ...patch } }).then(() => { fillSettings(true); toast('Saved'); }, () => toast("Couldn't save"));
 document.querySelectorAll('#cycleSettings .step').forEach(el => {
   const [minus, , plus] = el.children;
-  const bump = d => { const cfg = CY.cfgOf((S.priv || {}).cycle), k = el.dataset.k; const v = Math.min(+el.dataset.max, Math.max(+el.dataset.min, cfg[k] + d)); if (v !== cfg[k]) saveCycle({ [k]: v }); };
+  const bump = d => { const cfg = CY.cfgOf((S.priv || {}).cycle), k = el.dataset.k; const v = Math.min(+el.dataset.max, Math.max(+el.dataset.min, cfg[k] + d)); if (v !== cfg[k]) saveCycle(k === 'periodDays' ? { [k]: v, periodAuto: false } : { [k]: v }); };   // setting the length by hand turns the average off
   minus.onclick = () => bump(-1); plus.onclick = () => bump(1);
 });
 $('setCycleAuto').onchange = e => saveCycle({ cycleAuto: e.target.checked });
+$('setPeriodAuto').onchange = e => saveCycle({ periodAuto: e.target.checked });
+$('setShowDid').onchange = e => { localStorage.setItem('pl_showDid', e.target.checked ? '1' : '0'); render(); };
 $('setShareFertile').onchange = e => saveCycle({ shareFertile: e.target.checked });
 $('setShareSoon').onchange = e => saveCycle({ shareSoon: e.target.checked });
 function saveNames() {
